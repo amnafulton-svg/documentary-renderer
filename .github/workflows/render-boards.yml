@@ -3,7 +3,7 @@ name: Render board videos
 on:
   push:
     branches: [board-videos]
-    paths: [list.tsv]
+    paths: [list.tsv, "public/games/**"]
 permissions:
   contents: read
 jobs:
