@@ -1,0 +1,82 @@
+# Renders every line of list.tsv (one job per video), checks it, and collects all MP4s in one artifact.
+name: Render board videos
+on:
+  push:
+    branches: [board-videos]
+    paths: [list.tsv]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      rows: ${{ steps.p.outputs.rows }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: python3 -c "n=sum(1 for l in open('list.tsv',encoding='utf-8') if l.strip()); print('rows='+str(list(range(1,n+1))))" >> "$GITHUB_OUTPUT"
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJson(needs.plan.outputs.rows) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci && npx remotion browser ensure && pip install -q numpy
+      - name: Render
+        run: |
+          grep -v '^[[:space:]]*$' list.tsv | sed -n '${{ matrix.row }}p' > one.tsv
+          cat one.tsv
+          python tools/make.py one.tsv
+      - name: Check
+        run: |
+          mkdir -p checks
+          f=$(ls videos/*.mp4)
+          npx remotion ffprobe -v error -show_entries stream=codec_type:format=duration -of default=nw=1 "$f" | tee checks/${{ matrix.row }}.txt
+          d=$(grep '^duration=' checks/${{ matrix.row }}.txt | cut -d= -f2)
+          python -c "d=float('$d'); assert 180<=d<=210, d"
+          test "$(grep -c '^codec_type=video' checks/${{ matrix.row }}.txt)" = 1
+          test "$(grep -c '^codec_type=audio' checks/${{ matrix.row }}.txt)" = 1
+          npx remotion ffmpeg -v info -i "$f" -vn -af volumedetect -f null - 2>&1 | grep max_volume | tee -a checks/${{ matrix.row }}.txt || true
+          echo "file=$(basename "$f")" >> checks/${{ matrix.row }}.txt
+          i=0
+          for t in 1 $(python -c "d=float('$d'); print(round(d/2,2), round(d-2,2))"); do
+            i=$((i+1))
+            npx remotion ffmpeg -v error -y -ss $t -i "$f" -frames:v 1 checks/${{ matrix.row }}_$i.png
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ matrix.row }}
+          path: videos/*.mp4
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-${{ matrix.row }}
+          path: checks/
+  collect:
+    needs: render
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: video-*
+          path: videos
+          merge-multiple: true
+      - run: ls -la videos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-board-videos
+          path: videos/*.mp4
+          compression-level: 0

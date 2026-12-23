@@ -1,0 +1,7 @@
+node_modules/
+.venv/
+videos/
+tmp/
+checks/
+cands.*
+__pycache__/
